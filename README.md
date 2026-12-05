@@ -13,6 +13,15 @@ pkg add os-oidc-0.3.pkg
 Written against the OPNsense 26.7 series.
 
 ## Configuration
+Add a server of type *OpenID Connect* under **System > Access > Servers**, then enable it for the
+GUI: select it, next to your existing server, under **System > Settings > Administration >
+Authentication > Server**. The login link is only shown, and the login only works, for servers
+selected there.
+
+Open the GUI by its IP address, its configured host name (System > Settings > General) or a name
+listed under **Alternate Hostnames** (System > Settings > Administration). A login started under
+any other name is refused, because that name would be sent to the provider as the redirect URI.
+
 ### Provider Url
 This is a link to the provider, `http` or `https`. Either the issuer root or the full
 `/.well-known/openid-configuration` URL; the discovery document must be available there.
@@ -37,7 +46,7 @@ When a user logins and does not have a matching user account in the local databa
 > It is recommended to keep this disabled. Your firewall isn't a service that should readily accept new users.
 
 ### Default Groups
-When a new user is created, these groups will be assigned to them. Anyone who can log in at
+When a new user is created, these groups will be assigned to them (matched by their exact name). Anyone who can log in at
 your provider gets these groups, so only choose groups you would give to every such person.
 
 ### Icon Url
@@ -68,7 +77,8 @@ As an example, here is one that makes a nice big icon next to the login button
 A login is mapped to a local user in this order:
 
 1. The configured username claim (default `preferred_username`) is compared, case-sensitively, with
-   the local username.
+   the local username. If the username claim is `email`, the provider must also send
+   `email_verified: true`.
 2. If no username matches, the `email` claim is compared with the local users' email addresses, but
    only when the provider also sends `email_verified: true`. If the address belongs to more than one
    local user the login is refused.
@@ -79,12 +89,16 @@ The login is refused when:
 - the matched user is `root` (or any user with uid 0). The superuser can only log in with its password.
 - the matched user is disabled or has expired.
 - the user information returned by the provider does not belong to the subject of the signed ID token.
+- the ID token is not signed with an RSA algorithm the provider advertises (tokens signed with the
+  client secret, HS256/384/512, are not accepted), or lacks `nonce`, `exp` or `iat`.
 
 > [!IMPORTANT]
 > Whoever controls the username claim at your provider controls which local user they become.
 > Use a claim that users cannot edit themselves.
 
-Logins, refusals and created users are written to the audit log (System: Log Files: Audit).
+Logins, refusals and created users are written to the audit log (System: Log Files: Audit). The
+detailed reason of a refusal, which can contain text from the request or the provider, is written to
+the general system log by the `oidc` logger instead.
 
 There is no group mapping at this stage.
 
