@@ -496,7 +496,8 @@ class AuthController extends ApiControllerBase
     {
         /** @var OIDC $auth */
         $client = new OidcClient($auth, $this, $host);
-        $client->addScope($auth->oidcScopes);
+        // The client adds "openid" itself; without this it was sent twice.
+        $client->addScope(array_values(array_diff(array_map('trim', $auth->oidcScopes), ['openid', ''])));
         if ($auth->oidcForceLogin) {
             // Ask the provider to re-authenticate the user instead of reusing
             // an existing provider session.

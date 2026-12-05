@@ -139,7 +139,7 @@ class OIDC extends Local implements IAuthConnector
     public function getConfigurationOptions()
     {
 
-        $callbackURL = gettext("Set your callback URL to <code>https://{opnsense-ip}/api/oidc/auth/callback</code>.");
+        $callbackURL = gettext("Set your callback URL to <code>https://{configured host name}/api/oidc/auth/callback</code>.");
         $options = [
             // Configuration
             'oidc_provider_url' => [
@@ -265,8 +265,14 @@ class OIDC extends Local implements IAuthConnector
     protected function getConfigurationScript()
     {
         $availableGroups = [];
-        foreach (config_read_array('system', 'group') as $group)
-            $availableGroups[$group['name']] = $group['name'];
+        // Read through the config object: config_read_array() is a legacy
+        // function that is only defined on pages that load config.inc.
+        $cnf = Config::getInstance()->object();
+        if (isset($cnf->system->group)) {
+            foreach ($cnf->system->group as $group) {
+                $availableGroups[(string)$group->name] = (string)$group->name;
+            }
+        }
         // Inlined into a <script> element: escape <, >, &, quotes.
         $availableGroupsJson = json_encode($availableGroups, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
 
