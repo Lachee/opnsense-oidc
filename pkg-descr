@@ -1,3 +1,4 @@
 Interactive OpenID Connect (OIDC) authentication backend for OPNsense.
-Provides an Authorization Code + PKCE browser flow and maps resulting
-ID token claims to an OPNsense user identity for GUI login.
+Provides an Authorization Code browser flow (with PKCE when the provider
+supports it) and maps the verified identity to a local OPNsense user for
+GUI login.

@@ -1,2 +1,5 @@
 work/
 .vscode
+vendor/
+.phpunit.cache/
+.phpunit.result.cache

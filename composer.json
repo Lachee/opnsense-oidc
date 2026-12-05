@@ -1,0 +1,28 @@
+{
+    "name": "opnsense-oidc/os-oidc",
+    "description": "Development tooling for the OPNsense OpenID Connect plugin. Nothing here is shipped in the package.",
+    "license": "BSD-2-Clause",
+    "require-dev": {
+        "php": ">=8.3",
+        "phpseclib/phpseclib": "^3.0",
+        "phpunit/phpunit": "^12.5"
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "OPNsense\\Oidc\\": "src/opnsense/mvc/app/library/OPNsense/Oidc/",
+            "OPNsense\\Oidc\\Tests\\": "tests/"
+        },
+        "files": [
+            "tests/Stubs/opnsense.php"
+        ]
+    },
+    "scripts": {
+        "test": "phpunit"
+    },
+    "config": {
+        "sort-packages": true,
+        "platform": {
+            "php": "8.3.0"
+        }
+    }
+}
