@@ -41,13 +41,46 @@ final class OidcIdentityTest extends TestCase
 
     public function testCustomUsernameClaimIsHonoured(): void
     {
+        $identity = OidcIdentity::fromClaims(self::idToken(), self::userInfo(['upn' => 'asmith']), 'upn');
+
+        $this->assertSame('asmith', $identity->username);
+    }
+
+    public function testVerifiedEmailCanBeTheUsername(): void
+    {
         $identity = OidcIdentity::fromClaims(
             self::idToken(),
-            self::userInfo(['email' => 'alice@example.com']),
+            self::userInfo(['email' => 'alice@example.com', 'email_verified' => true]),
             'email'
         );
 
         $this->assertSame('alice@example.com', $identity->username);
+    }
+
+    /**
+     * Regression: with the username claim set to email, an unverified address selected the local account.
+     */
+    #[DataProvider('unverifiedFlags')]
+    public function testRegressionUnverifiedEmailCannotBeTheUsername(array $claims): void
+    {
+        $this->expectException(OidcException::class);
+
+        OidcIdentity::fromClaims(
+            self::idToken(),
+            self::userInfo(array_merge(['email' => 'admin@example.com'], $claims)),
+            'email'
+        );
+    }
+
+    public function testEmailUsernameFromTheIdTokenNeedsItsOwnVerifiedFlag(): void
+    {
+        $this->expectException(OidcException::class);
+
+        OidcIdentity::fromClaims(
+            self::idToken(['email' => 'admin@example.com']),
+            (object)['sub' => 'subject-1'],
+            'email'
+        );
     }
 
     /**

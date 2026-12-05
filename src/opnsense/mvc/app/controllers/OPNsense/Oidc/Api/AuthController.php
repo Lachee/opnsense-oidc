@@ -9,6 +9,8 @@ use OPNsense\Base\ApiControllerBase;
 use OPNsense\Core\Backend;
 use OPNsense\Core\Config;
 use OPNsense\Core\SanitizeFilter;
+use OPNsense\Core\Syslog;
+use OPNsense\Oidc\AuditLine;
 use OPNsense\Oidc\IconPolicy;
 use OPNsense\Oidc\LocalAccountPolicy;
 use OPNsense\Oidc\OidcClient;
@@ -79,7 +81,8 @@ class AuthController extends ApiControllerBase
         }
 
         foreach (self::CALLBACK_PARAMETERS as $parameter) {
-            if ($this->request->has($parameter)) {
+            /* query string and body only: a cookie with such a name must not break the login */
+            if ($this->request->hasQuery($parameter) || $this->request->hasPost($parameter)) {
                 return $this->fail(400, 'Unexpected parameter.');
             }
         }
@@ -103,8 +106,9 @@ class AuthController extends ApiControllerBase
             $authenticated = $this->newClient($auth)->authenticate();
         } catch (\Exception $e) {
             $this->session->close();
-            $this->audit(LOG_WARNING, sprintf("unable to start login via '%s'", $provider), $e);
-            return $this->fail(500, $this->publicMessage($e, 'Unable to start authentication.'));
+            $message = $this->publicMessage($e, 'Unable to start authentication.');
+            $this->logDetail(sprintf("unable to start login via '%s'", $provider), $e);
+            return $this->fail($e instanceof OidcException ? 400 : 502, $message);
         }
 
         $this->session->close();
@@ -142,8 +146,10 @@ class AuthController extends ApiControllerBase
         } catch (\Exception $e) {
             /* persist the removal of the one-time state, also when the login is refused */
             $this->session->close();
-            $this->audit(LOG_WARNING, sprintf("login via '%s' refused", $provider), $e);
-            return $this->fail(403, $this->publicMessage($e, 'Unable to authenticate.'));
+            $message = $this->publicMessage($e, 'Unable to authenticate.');
+            $this->audit(LOG_WARNING, AuditLine::refused($message, $this->request->getClientAddress()));
+            $this->logDetail(sprintf("login via '%s' refused", $provider), $e);
+            return $this->fail(403, $message);
         }
 
         $this->regenerateSessionId();
@@ -151,7 +157,7 @@ class AuthController extends ApiControllerBase
         $this->session->set('last_access', time());
         $this->session->set('protocol', (string)Config::getInstance()->object()->system->webgui->protocol);
         $this->session->close();
-        $this->audit(LOG_NOTICE, sprintf("Successful login for user '%s' via '%s'", $username, $provider));
+        $this->audit(LOG_NOTICE, AuditLine::success($username, $provider, $this->request->getClientAddress()));
 
         $this->response->redirect($this->localUri($redirect) ?? '/');
         return 'Redirecting...';
@@ -159,10 +165,11 @@ class AuthController extends ApiControllerBase
 
     /**
      * @return OIDC|null the configured connector, null when the name is not an OIDC server
+     *                   that is enabled for the GUI
      */
     protected function getAuthProvider(mixed $provider): ?OIDC
     {
-        if (!is_string($provider) || $provider === '') {
+        if (!is_string($provider) || $provider === '' || !OIDC::isEnabledForWebGui($provider)) {
             return null;
         }
         $auth = (new AuthenticationFactory())->get($provider);
@@ -271,7 +278,7 @@ class AuthController extends ApiControllerBase
         }
         if (!empty($errors) || !$mdl->serializeToConfig(false, true)) {
             Config::getInstance()->unlock();
-            $this->audit(LOG_WARNING, 'user creation rejected: ' . implode(' ', $errors));
+            $this->logDetail('user creation rejected: ' . implode(' ', $errors));
             throw new OidcException('Unable to create local account: the username is not acceptable.');
         }
 
@@ -280,7 +287,7 @@ class AuthController extends ApiControllerBase
         Config::getInstance()->save();
         Config::getInstance()->unlock();
         (new Backend())->configdpRun('auth sync user', [$username]);
-        $this->audit(LOG_NOTICE, sprintf("created local user '%s'", $username));
+        $this->auditChange(sprintf("created local user '%s'", $username));
 
         $this->linkGroups($username, $uid, $defaultGroups);
 
@@ -296,11 +303,14 @@ class AuthController extends ApiControllerBase
     /**
      * Add the user to each of the named groups.
      *
+     * Names are compared exactly: the setting is filled from the existing group names, and
+     * two groups may differ only by case.
+     *
      * @param string[] $groupNames
      */
     protected function linkGroups(string $username, string $uid, array $groupNames): void
     {
-        $wanted = array_filter(array_map(fn($name) => strtolower(trim((string)$name)), $groupNames));
+        $wanted = array_filter($groupNames, fn($name) => $name !== '');
         if (empty($wanted)) {
             return;
         }
@@ -308,7 +318,7 @@ class AuthController extends ApiControllerBase
         $changed = false;
         $cnf = Config::getInstance()->lock(true)->object();
         foreach ($cnf->system->group as $group) {
-            if (!in_array(strtolower((string)$group->name), $wanted, true)) {
+            if (!in_array((string)$group->name, $wanted, true)) {
                 continue;
             }
             $members = array_filter(explode(',', implode(',', (array)$group->member)), fn($member) => $member !== '');
@@ -317,7 +327,7 @@ class AuthController extends ApiControllerBase
             }
             $group->member = implode(',', array_merge($members, [$uid]));
             $changed = true;
-            $this->audit(LOG_NOTICE, sprintf(
+            $this->auditChange(sprintf(
                 'User: policy change for %s link group %s',
                 $username,
                 (string)$group->name
@@ -423,16 +433,33 @@ class AuthController extends ApiControllerBase
     }
 
     /**
-     * Write to the audit log, the same place the regular login reports to.
+     * Write a line built by AuditLine to the audit log, the same place the regular login reports to.
+     *
+     * Core's lockout handler acts on these lines, so they never contain request or provider text.
      */
-    protected function audit(int $priority, string $message, ?\Exception $cause = null): void
+    protected function audit(int $priority, string $line): void
+    {
+        openlog('audit', LOG_ODELAY, LOG_AUTH);
+        syslog($priority, $line);
+    }
+
+    protected function auditChange(string $description): void
+    {
+        $this->audit(LOG_NOTICE, AuditLine::change($description, $this->request->getClientAddress()));
+    }
+
+    /**
+     * Write the full reason of a failure to the system log (logger "oidc"), outside the audit log.
+     */
+    protected function logDetail(string $message, ?\Exception $cause = null): void
     {
         if ($cause !== null) {
             /* may contain text supplied by the client or the provider */
             $detail = (string)preg_replace('/[\x00-\x1F\x7F]+/', ' ', $cause->getMessage());
             $message .= ': ' . substr($detail, 0, self::MAX_LOG_DETAIL_LENGTH);
         }
-        openlog('audit', LOG_ODELAY, LOG_AUTH);
-        syslog($priority, sprintf('OpenID Connect: %s from %s', $message, $this->request->getClientAddress()));
+        (new Syslog('oidc', null, LOG_LOCAL4))->warning(
+            sprintf('%s (client %s)', $message, $this->request->getClientAddress())
+        );
     }
 }

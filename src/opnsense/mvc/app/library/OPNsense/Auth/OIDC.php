@@ -211,14 +211,19 @@ class OIDC extends Local implements IAuthConnector
         return [];
     }
 
-    public function preauth($username)
+    public function authenticate($username, $password)
     {
         return false;
     }
 
-    public function authenticate($username, $password)
+    /**
+     * The login link and the login itself are only offered for servers that are selected
+     * under System > Settings > Administration > Authentication, like any other server.
+     */
+    public static function isEnabledForWebGui(string $serverName): bool
     {
-        return false;
+        $service = (new AuthenticationFactory())->getService('WebGui');
+        return $service !== null && in_array($serverName, $service->supportedAuthenticators(), true);
     }
 
     protected function getConfigurationScript()

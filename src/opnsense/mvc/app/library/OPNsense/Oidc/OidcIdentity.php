@@ -7,6 +7,7 @@ namespace OPNsense\Oidc;
  */
 final class OidcIdentity
 {
+    private const EMAIL_CLAIM = 'email';
     private const MAX_USERNAME_LENGTH = 320;
     private const MAX_DISPLAY_NAME_LENGTH = 255;
 
@@ -46,13 +47,19 @@ final class OidcIdentity
         $email = $emailSource->email ?? null;
         $hasValidEmail = is_string($email) && filter_var($email, FILTER_VALIDATE_EMAIL) !== false;
         $verifiedFlag = $emailSource->email_verified ?? false;
+        /* some providers send the flag as a string */
+        $emailVerified = $hasValidEmail && ($verifiedFlag === true || $verifiedFlag === 'true');
+
+        /* an email address used as the username needs the same proof as one used as a fallback */
+        if ($usernameClaim === self::EMAIL_CLAIM && !($emailVerified && $username === $email)) {
+            throw new OidcException('The identity provider did not mark the email address as verified.');
+        }
 
         return new self(
             $subject,
             $username,
             $hasValidEmail ? $email : null,
-            /* some providers send the flag as a string */
-            $hasValidEmail && ($verifiedFlag === true || $verifiedFlag === 'true'),
+            $emailVerified,
             self::cleanDisplayName($userInfo->name ?? $idTokenClaims->name ?? '')
         );
     }

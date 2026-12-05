@@ -9,6 +9,8 @@ use PHPUnit\Framework\TestCase;
 
 final class ProviderUrlTest extends TestCase
 {
+    private const TRUSTED = ['opnsense', 'fw.example.com', 'localhost'];
+
     /**
      * Regression: a URL without the discovery path used to be reduced to an empty string.
      */
@@ -75,7 +77,7 @@ final class ProviderUrlTest extends TestCase
     {
         $this->assertSame(
             "https://{$host}/api/oidc/auth/callback",
-            ProviderUrl::callbackUrl('https', $host, '/api/oidc/auth/callback')
+            ProviderUrl::callbackUrl('https', $host, '/api/oidc/auth/callback', self::TRUSTED)
         );
     }
 
@@ -84,10 +86,39 @@ final class ProviderUrlTest extends TestCase
         return [
             'hostname' => ['fw.example.com'],
             'hostname with port' => ['fw.example.com:8443'],
+            'hostname in other case' => ['FW.EXAMPLE.COM'],
             'ipv4' => ['192.168.1.1'],
+            'ipv4 with port' => ['192.168.1.1:8443'],
             'ipv6 with port' => ['[fd00::1]:4443'],
             'single label' => ['opnsense'],
         ];
+    }
+
+    /**
+     * Regression: a login started under any host name sent that name to the provider as redirect URI.
+     */
+    #[DataProvider('foreignHosts')]
+    public function testRegressionCallbackUrlRejectsHostNamesThatAreNotTheFirewall(string $host): void
+    {
+        $this->expectException(OidcException::class);
+
+        ProviderUrl::callbackUrl('https', $host, '/api/oidc/auth/callback', self::TRUSTED);
+    }
+
+    public static function foreignHosts(): array
+    {
+        return [
+            'other name' => ['evil.test'],
+            'other name with port' => ['evil.test:443'],
+            'trusted name as a prefix' => ['fw.example.com.evil.test'],
+            'trusted name as a suffix' => ['evil-fw.example.com'],
+            'number that is not an address' => ['12345'],
+        ];
+    }
+
+    public function testNoHostNameIsTrustedWhenNoneIsConfigured(): void
+    {
+        $this->assertFalse(ProviderUrl::isTrustedHost('fw.example.com', ['']));
     }
 
     #[DataProvider('invalidHosts')]
@@ -95,7 +126,7 @@ final class ProviderUrlTest extends TestCase
     {
         $this->expectException(OidcException::class);
 
-        ProviderUrl::callbackUrl('https', $host, '/api/oidc/auth/callback');
+        ProviderUrl::callbackUrl('https', $host, '/api/oidc/auth/callback', self::TRUSTED);
     }
 
     public static function invalidHosts(): array
@@ -115,6 +146,6 @@ final class ProviderUrlTest extends TestCase
     {
         $this->expectException(OidcException::class);
 
-        ProviderUrl::callbackUrl('ftp', 'fw.example.com', '/api/oidc/auth/callback');
+        ProviderUrl::callbackUrl('ftp', 'fw.example.com', '/api/oidc/auth/callback', self::TRUSTED);
     }
 }

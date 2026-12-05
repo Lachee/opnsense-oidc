@@ -2,6 +2,7 @@
 
 namespace OPNsense\Auth\SSOProviders;
 
+use OPNsense\Auth\OIDC as OidcConnector;
 use OPNsense\Core\Config;
 
 class OIDCContainer implements ISSOContainer
@@ -19,6 +20,9 @@ class OIDCContainer implements ISSOContainer
             }
 
             $name = (string)$server->name;
+            if (!OidcConnector::isEnabledForWebGui($name)) {
+                continue;
+            }
             /* server names may contain spaces and plus signs */
             $query = '?provider=' . rawurlencode($name);
             $opts = [
