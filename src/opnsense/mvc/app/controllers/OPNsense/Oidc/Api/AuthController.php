@@ -584,8 +584,10 @@ class AuthController extends ApiControllerBase
         if (count($sync_groups) > 0) {
             $cnf = Config::getInstance()->object();
             foreach ($cnf->system->group as $group) {
-                $groupName = strtolower((string)$group->name);
-                if (!in_array($groupName, $sync_groups))
+                // Exact match: the setting holds group names as the picker
+                // lists them. Lowercasing one side meant a group with capitals
+                // in its name was never assigned.
+                if (!in_array((string)$group->name, $sync_groups, true))
                     continue;
 
                 $members = [];
