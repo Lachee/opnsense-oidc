@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        php: [ "8.3", "8.4", "8.5" ]
+        php: [ "8.3", "8.4", "8.5", "8.6" ]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -29,10 +29,14 @@ jobs:
           docker run --rm -v "$PWD:/app" -w /app composer:2
           sh -c "composer install --no-interaction --no-progress && composer audit"
 
+      # PHPUnit needs mbstring, which the official PHP 8.6 image no longer bundles.
       - name: Lint and unit tests on PHP ${{ matrix.php }}
         run: >
           docker run --rm -v "$PWD:/app" -w /app php:${{ matrix.php }}-cli
-          sh -c 'find src tests -name "*.php" -print0 | xargs -0 -n1 php -l > /dev/null && php vendor/bin/phpunit'
+          sh -c 'if ! php -m | grep -qi "^mbstring$"; then
+          apt-get update -qq && apt-get install -y -qq libonig-dev > /dev/null &&
+          docker-php-ext-install mbstring > /dev/null; fi &&
+          find src tests -name "*.php" -print0 | xargs -0 -n1 php -l > /dev/null && php vendor/bin/phpunit'
 
   build:
     needs: test
