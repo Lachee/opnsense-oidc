@@ -1,12 +1,13 @@
 <?php
 
 /**
- * Simple wrapper for Jumbojett\OpenIDConnectClient to load nessary components and respecting
+ * Wrapper around Jumbojett\OpenIDConnectClient that stores its state in the OPNsense
+ * session and answers through the OPNsense response object.
  */
 
 namespace OPNsense\Oidc;
 
-require(__DIR__ . '/OpenIDConnectClient.php');
+require_once(__DIR__ . '/OpenIDConnectClient.php');
 
 use Jumbojett\OpenIDConnectClient;
 use OPNsense\Auth\OIDC;
@@ -17,6 +18,8 @@ use OPNsense\Mvc\Session;
 
 class OidcClient extends OpenIDConnectClient
 {
+    private const HTTP_TIMEOUT_SECONDS = 10;
+
     /** @var OIDC $auth */
     protected $auth;
     /** @var Session $session */
@@ -26,39 +29,60 @@ class OidcClient extends OpenIDConnectClient
     /** @var Response $response */
     protected $response;
 
+    /**
+     * @throws OidcException when the provider URL or the request host is not acceptable
+     */
     public function __construct(OIDC $auth, Controller $controller, string $callback = '/api/oidc/auth/callback')
     {
         $this->phpseclib_autoload('ParagonIE\ConstantTime', '/usr/local/share/phpseclib/paragonie');
         $this->phpseclib_autoload('phpseclib3', '/usr/local/share/phpseclib');
 
-        parent::__construct(static::stripWellKnown($auth->oidcProviderUrl), $auth->oidcClientId, $auth->oidcClientSecret);
+        $providerUrl = ProviderUrl::normalize((string)$auth->oidcProviderUrl);
+        if (!ProviderUrl::isHttpUrl($providerUrl)) {
+            throw new OidcException('The provider URL must be an http or https URL.');
+        }
+
+        parent::__construct($providerUrl, $auth->oidcClientId, $auth->oidcClientSecret);
 
         $this->auth = $auth;
         $this->session = $controller->session;
         $this->request = $controller->request;
         $this->response = $controller->response;
 
-        $this->setRedirectURL("{$this->request->getScheme()}://{$this->request->getHeader('HOST')}{$callback}");
+        $this->setTimeout(self::HTTP_TIMEOUT_SECONDS);
+        /* only sent when the provider advertises support for it */
+        $this->setCodeChallengeMethod('S256');
+        $this->setRedirectURL(
+            ProviderUrl::callbackUrl($this->request->getScheme(), $this->request->getHeader('HOST'), $callback)
+        );
     }
 
-    public function getWellKnownClaims() {
+    public function getWellKnownClaims()
+    {
         return $this->getWellKnownConfigValue('claims_supported');
     }
 
-    public function getWellKnownScopes() {
+    public function getWellKnownScopes()
+    {
         return $this->getWellKnownConfigValue('scopes_supported');
     }
 
-    protected function startSession() {}
+    /* The OPNsense session object owns the PHP session, the library must not start its own. */
+    protected function startSession()
+    {
+    }
 
-    protected function commitSession() {}
+    protected function commitSession()
+    {
+    }
 
     protected function getSessionKey(string $key)
     {
         $result = $this->session->get($key, null);
-        if ($result === null)
+        if (!is_string($result)) {
             return false;
-        return unserialize($result);
+        }
+        return unserialize($result, ['allowed_classes' => false]);
     }
 
     protected function setSessionKey(string $key, $value)
@@ -74,13 +98,6 @@ class OidcClient extends OpenIDConnectClient
     public function redirect(string $url)
     {
         $this->response->redirect($url);
-    }
-
-    private static function stripWellKnown($providerUrl) {
-        $position = strpos($providerUrl, '.well-known/');
-        if ($position >= 0)
-            return substr($providerUrl, 0, $position);
-        return $providerUrl;
     }
 
     private function phpseclib_autoload($namespace, $dir)

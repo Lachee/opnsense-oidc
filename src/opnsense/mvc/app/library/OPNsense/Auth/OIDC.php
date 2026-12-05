@@ -29,24 +29,24 @@
 namespace OPNsense\Auth;
 
 use OPNsense\Core\Config;
+use OPNsense\Oidc\ProviderUrl;
 
 /**
- * Class Local user database connector (using legacy xml structure).
+ * OpenID Connect connector. Holds the provider settings; the login itself is a browser
+ * flow handled by the plugin's API controllers, so password authentication always fails.
  * @package OPNsense\Auth
  */
 class OIDC extends Local implements IAuthConnector
 {
+    private const DEFAULT_SCOPES = ['openid', 'email', 'profile'];
+
     public $oidcProviderUrl = null;
     public $oidcClientId = null;
     public $oidcClientSecret = null;
     public $oidcCreateUsers = false;
     public $oidcUsernameClaim = 'preferred_username';
     public $oidcDefaultGroups = [];
-    public $oidcScopes = [
-        'openid',
-        'email',
-        'profile',
-    ];
+    public $oidcScopes = self::DEFAULT_SCOPES;
 
     public $oidcAuthorizationEndpoint = null;
     public $oidcTokenEndpoint = null;
@@ -100,8 +100,20 @@ class OIDC extends Local implements IAuthConnector
             }
         }
 
-        $this->oidcDefaultGroups = explode(',', $config['oidc_default_groups']);
-        $this->oidcScopes = explode(',', $config['oidc_scopes']);
+        $this->oidcDefaultGroups = self::parseList($config['oidc_default_groups'] ?? '');
+        $scopes = self::parseList($config['oidc_scopes'] ?? '');
+        $this->oidcScopes = !empty($scopes) ? $scopes : self::DEFAULT_SCOPES;
+    }
+
+    /**
+     * @return string[] the non-empty, trimmed items of a comma separated setting
+     */
+    private static function parseList(mixed $value): array
+    {
+        if (!is_string($value)) {
+            return [];
+        }
+        return array_values(array_filter(array_map('trim', explode(',', $value)), fn($item) => $item !== ''));
     }
 
     /**
@@ -118,7 +130,9 @@ class OIDC extends Local implements IAuthConnector
                 'name' => gettext('Provider URL'),
                 'help' => gettext('URL to the OpenID Connect provider. Either the root or the <code>/.well-known/openid-configuration</code> path.') . ' ' . $callbackURL,
                 'type' => 'text',
-                'validate' => fn($value) => filter_var($value, FILTER_VALIDATE_URL) ? [] : [gettext('Discovery needs a valid URL.')],
+                'validate' => fn($value) => ProviderUrl::isHttpUrl($value)
+                    ? []
+                    : [gettext('Discovery needs a valid http or https URL.')],
 
             ],
             'oidc_client_id' => [
@@ -165,9 +179,11 @@ class OIDC extends Local implements IAuthConnector
             // Decorative
             'oidc_icon_url' => [
                 'name' => gettext('Icon URL'),
-                'help' => gettext('URL to an icon representing the OIDC provider. This should be a small image (16x16 or 32x32) in either PNG or SVG format. This image will be proxied.'),
+                'help' => gettext('URL to an icon representing the OIDC provider. This should be a small image (16x16 or 32x32) in either PNG or SVG format, at most 512 KB. This image will be proxied.'),
                 'type' => 'text',
-                'validate' => fn($value) => empty($value) || filter_var($value, FILTER_VALIDATE_URL) ? [] : [gettext('Icon URL needs a valid URL.')],
+                'validate' => fn($value) => empty($value) || ProviderUrl::isHttpUrl($value)
+                    ? []
+                    : [gettext('Icon URL needs a valid http or https URL.')],
             ],
             'oidc_custom_button' => [
                 'name' => gettext('Custom Button'),
@@ -177,6 +193,8 @@ class OIDC extends Local implements IAuthConnector
             ],
             '__oidc_script' => [
                 'name' => '',
+                /* not an input: the settings page only renders the help text of unknown types */
+                'type' => 'script',
                 'help' => "<style>{$this->getConfigurationStyle()}</style><script>{$this->getConfigurationScript()}</script>"
             ]
         ];
@@ -206,9 +224,17 @@ class OIDC extends Local implements IAuthConnector
     protected function getConfigurationScript()
     {
         $availableGroups = [];
-        foreach (config_read_array('system', 'group') as $group)
-            $availableGroups[$group['name']] = $group['name'];
-        $availableGroupsJson = json_encode($availableGroups);
+        $cnf = Config::getInstance()->object();
+        if (isset($cnf->system->group)) {
+            foreach ($cnf->system->group as $group) {
+                $availableGroups[(string)$group->name] = (string)$group->name;
+            }
+        }
+        /* embedded in a script element, so nothing in a group name may close it */
+        $availableGroupsJson = json_encode(
+            (object)$availableGroups,
+            JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_THROW_ON_ERROR
+        );
 
         // These are a hack to get the UI to behave. 
         return <<<JS
@@ -262,29 +288,34 @@ $(function() {
                     if (data.errorMessage) {
                         BootstrapDialog.show({
                             title: 'OpenID Connect Test - Failed',
-                            message: data.errorMessage || 'Unknown error has occured.',
+                            message: $('<div>').text(data.errorMessage),
                             type: BootstrapDialog.TYPE_DANGER
                         });
                         return;
                     }
 
-                    let claimsHtml = '';
-                    let scopesHtml = '';
-                    if (data.claims && Object.keys(data.claims).length > 0)
-                        claimsHtml = `<h5>Claims</h5><ul><li>\${data.claims.join('</li><li>')}</li></ul>`;
-                    if (data.scopes && Object.keys(data.scopes).length > 0)
-                        scopesHtml = `<h5>Scopes</h5><ul><li>\${data.scopes.join('</li><li>')}</li></ul>`;
-                    
+                    // Values come from the provider, so they are added as text, never as markup.
+                    const message = $('<div>').text('Successfully connected to the well-known.');
+                    const addList = (title, values) => {
+                        if (!Array.isArray(values) || values.length === 0)
+                            return;
+                        message.append($('<h5>').text(title));
+                        message.append($('<ul>').append(values.map((value) => $('<li>').text(String(value)))));
+                    };
+                    addList('Claims', data.claims);
+                    addList('Scopes', data.scopes);
+                    message.append($('<hr>'), document.createTextNode('This does not test the client secret or id.'));
+
                     BootstrapDialog.show({
                         title: 'OpenID Connect Test - Success',
-                        message: 'Successfully connected to the well-known.<br>' + claimsHtml + scopesHtml + "<hr>This does not test the client secret or id.",
+                        message,
                         type: BootstrapDialog.TYPE_SUCCESS
                     });
                 },
                 error: function(jqXHR) {
                     BootstrapDialog.show({
                         title: 'OpenID Connect Test - Failed',
-                        message: jqXHR.responseJSON?.errorMessage || jqXHR.responseText,
+                        message: $('<div>').text(jqXHR.responseJSON?.errorMessage || 'The test request failed.'),
                         type: BootstrapDialog.TYPE_DANGER
                     });
                 }
